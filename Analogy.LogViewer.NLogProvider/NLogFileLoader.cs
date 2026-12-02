@@ -1,7 +1,6 @@
 ﻿using Analogy.Interfaces;
 using Analogy.Interfaces.DataTypes;
 using CsvHelper;
-using CsvHelper.Configuration;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -52,22 +51,18 @@ namespace Analogy.LogViewer.NLogProvider
             List<IAnalogyLogMessage> messages = new();
             try
             {
-                var config = new CsvConfiguration(CultureInfo.InvariantCulture)
-                {
-                    Delimiter = logFileSettings.Splitter,
-                    MissingFieldFound = (args => { }),
-                };
-                using var reader = new StreamReader(fileName);
-                using var csv = new CsvReader(reader, config);
-                AnalogyLogMessageRowRecordMapper mapper = new(logFileSettings);
-                csv.Context.RegisterClassMap(mapper);
+                using var csv = CreateCsvReader(fileName);
+                Dictionary<AnalogyLogMessagePropertyName, int> mappedColumns = logFileSettings.Maps
+                    .GroupBy(pair => pair.Value)
+                    .ToDictionary(group => group.Key, group => group.First().Key);
                 IAnalogyLogMessage? previousEntry = null;
-                foreach (var record in csv.GetRecords<ElasticRowRecord>())
+                while (csv.Read())
                 {
                     try
                     {
+                        ElasticRowRecord record = ReadRecord(csv, mappedColumns);
                         IAnalogyLogMessage entry = ParseMessage(record);
-                        entry.RawText = csv.Parser.RawRecord;
+                        entry.RawText = csv.RawRecord.ToString();
                         if (string.IsNullOrEmpty(entry.Text) && previousEntry is not null)
                         {
                             previousEntry.Text += Environment.NewLine + entry.RawText;
@@ -78,7 +73,7 @@ namespace Analogy.LogViewer.NLogProvider
                             {
                                 messagesHandler.AppendMessage(previousEntry, fileName);
                                 messages.Add(previousEntry);
-                            }  
+                            }
                             previousEntry = entry;
                         }
                     }
@@ -137,70 +132,70 @@ namespace Analogy.LogViewer.NLogProvider
             }
             return DateTimeOffset.Now;
         }
+
+        private CsvReader CreateCsvReader(string fileName)
+        {
+            if (string.IsNullOrEmpty(logFileSettings.Splitter))
+            {
+                return CsvReader.Create(new StreamReader(fileName), new CsvReaderOptions
+                {
+                    FormatProvider = CultureInfo.InvariantCulture,
+                    HasHeader = true,
+                    MissingField = CsvMissingFieldHandling.ReturnEmpty,
+                }, false);
+            }
+            if (logFileSettings.Splitter.Length == 1)
+            {
+                return CsvReader.Create(new StreamReader(fileName), new CsvReaderOptions
+                {
+                    FormatProvider = CultureInfo.InvariantCulture,
+                    HasHeader = true,
+                    MissingField = CsvMissingFieldHandling.ReturnEmpty,
+                    Separator = logFileSettings.Splitter[0],
+                }, false);
+            }
+            return CsvReader.Create(new CsvSeparatorStream(File.OpenRead(fileName), logFileSettings.Splitter), new CsvReaderOptions
+            {
+                FormatProvider = CultureInfo.InvariantCulture,
+                HasHeader = true,
+                MissingField = CsvMissingFieldHandling.ReturnEmpty,
+            }, false);
+        }
+
+        private static ElasticRowRecord ReadRecord(CsvReader csv, IReadOnlyDictionary<AnalogyLogMessagePropertyName, int> mappedColumns)
+        {
+            string ReadField(AnalogyLogMessagePropertyName property) => mappedColumns.TryGetValue(property, out int index)
+                ? csv.GetString(index) ?? string.Empty
+                : string.Empty;
+            return new ElasticRowRecord
+            {
+                Timestamp = ReadField(AnalogyLogMessagePropertyName.Date),
+                MachineName = ReadField(AnalogyLogMessagePropertyName.MachineName),
+                LogLevel = ReadField(AnalogyLogMessagePropertyName.Level),
+                Text = ReadField(AnalogyLogMessagePropertyName.Text),
+                User = ReadField(AnalogyLogMessagePropertyName.User),
+                ThreadId = ReadField(AnalogyLogMessagePropertyName.ThreadId),
+                ProcessId = ReadField(AnalogyLogMessagePropertyName.ProcessId),
+                ProcessName = ReadField(AnalogyLogMessagePropertyName.Module),
+                MethodName = ReadField(AnalogyLogMessagePropertyName.MethodName),
+                LineNumber = ReadField(AnalogyLogMessagePropertyName.LineNumber),
+                FileName = ReadField(AnalogyLogMessagePropertyName.FileName),
+            };
+        }
     }
 
     public class ElasticRowRecord
     {
-        public string Timestamp { get; set; }
-        public string MachineName { get; set; }
-        public string LogLevel { get; set; }
-        public string Text { get; set; }
-        public string User { get; set; }
-        public string ThreadId { get; set; }
-        public string ProcessId { get; set; }
-        public string ProcessName { get; set; }
-        public string MethodName { get; set; }
-        public string LineNumber { get; set; }
-        public string FileName { get; set; }
-    }
-    public sealed class AnalogyLogMessageRowRecordMapper : ClassMap<ElasticRowRecord>
-    {
-        public AnalogyLogMessageRowRecordMapper(ISplitterLogParserSettings logFileSettings)
-        {
-            if (logFileSettings.Maps.ContainsValue(AnalogyLogMessagePropertyName.Date))
-            {
-                Map(m => m.Timestamp).Optional().Index(logFileSettings.Maps.First(f => f.Value == AnalogyLogMessagePropertyName.Date).Key);
-            }
-            if (logFileSettings.Maps.ContainsValue(AnalogyLogMessagePropertyName.MachineName))
-            {
-                Map(m => m.MachineName).Optional().Index(logFileSettings.Maps.First(f => f.Value == AnalogyLogMessagePropertyName.MachineName).Key);
-            }
-            if (logFileSettings.Maps.ContainsValue(AnalogyLogMessagePropertyName.Level))
-            {
-                Map(m => m.LogLevel).Optional().Index(logFileSettings.Maps.First(f => f.Value == AnalogyLogMessagePropertyName.Level).Key);
-            }
-            if (logFileSettings.Maps.ContainsValue(AnalogyLogMessagePropertyName.Text))
-            {
-                Map(m => m.Text).Optional().Index(logFileSettings.Maps.First(f => f.Value == AnalogyLogMessagePropertyName.Text).Key);
-            }
-            if (logFileSettings.Maps.ContainsValue(AnalogyLogMessagePropertyName.User))
-            {
-                Map(m => m.User).Optional().Index(logFileSettings.Maps.First(f => f.Value == AnalogyLogMessagePropertyName.User).Key);
-            }
-            if (logFileSettings.Maps.ContainsValue(AnalogyLogMessagePropertyName.ThreadId))
-            {
-                Map(m => m.ThreadId).Optional().Index(logFileSettings.Maps.First(f => f.Value == AnalogyLogMessagePropertyName.ThreadId).Key);
-            }
-            if (logFileSettings.Maps.ContainsValue(AnalogyLogMessagePropertyName.ProcessId))
-            {
-                Map(m => m.ProcessId).Optional().Index(logFileSettings.Maps.First(f => f.Value == AnalogyLogMessagePropertyName.ProcessId).Key);
-            }
-            if (logFileSettings.Maps.ContainsValue(AnalogyLogMessagePropertyName.Module))
-            {
-                Map(m => m.ProcessName).Optional().Index(logFileSettings.Maps.First(f => f.Value == AnalogyLogMessagePropertyName.Module).Key);
-            }
-            if (logFileSettings.Maps.ContainsValue(AnalogyLogMessagePropertyName.LineNumber))
-            {
-                Map(m => m.LineNumber).Optional().Index(logFileSettings.Maps.First(f => f.Value == AnalogyLogMessagePropertyName.LineNumber).Key);
-            }
-            if (logFileSettings.Maps.ContainsValue(AnalogyLogMessagePropertyName.MethodName))
-            {
-                Map(m => m.MethodName).Optional().Index(logFileSettings.Maps.First(f => f.Value == AnalogyLogMessagePropertyName.MethodName).Key);
-            }
-            if (logFileSettings.Maps.ContainsValue(AnalogyLogMessagePropertyName.FileName))
-            {
-                Map(m => m.FileName).Optional().Index(logFileSettings.Maps.First(f => f.Value == AnalogyLogMessagePropertyName.FileName).Key);
-            }
-        }
+        public string Timestamp { get; set; } = string.Empty;
+        public string MachineName { get; set; } = string.Empty;
+        public string LogLevel { get; set; } = string.Empty;
+        public string Text { get; set; } = string.Empty;
+        public string User { get; set; } = string.Empty;
+        public string ThreadId { get; set; } = string.Empty;
+        public string ProcessId { get; set; } = string.Empty;
+        public string ProcessName { get; set; } = string.Empty;
+        public string MethodName { get; set; } = string.Empty;
+        public string LineNumber { get; set; } = string.Empty;
+        public string FileName { get; set; } = string.Empty;
     }
 }
